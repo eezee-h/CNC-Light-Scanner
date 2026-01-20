@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>CNC Light Scan · Zero/Jog</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <style>
+    :root{ --brand:#16a34a; --brand-700:#15803d; }
+    body{ font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial; background:#f6f7fb; }
+    .app-card{ background:#fff; border:1px solid #eef0f3; border-radius:14px; box-shadow:0 1px 6px rgba(0,0,0,.04); padding:18px 20px; }
+    .app-title{ color:var(--brand-700); font-weight:700; }
+    .nav-steps a{ color:#15803d; text-decoration:none; font-weight:600; margin-right:18px; }
+    .nav-steps a::before{ content:"·"; color:#94a3b8; font-weight:400; }
+    .btn-brand{ background:var(--brand); border-color:var(--brand); color:#fff; }
+    .btn-brand:hover{ background:#128a3f; border-color:#128a3f; }
+    .muted{ color:#6b7280; }
+    img.preview{ max-width:100%; height:auto; border:1px solid #eef0f3; border-radius:12px; }
+  </style>
+  <meta http-equiv="Cache-Control" content="no-store" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
+  <script>
+    function setStep(v){
+      document.querySelectorAll('input[name="step"]').forEach(el=> el.value=v);
+    }
+    async function loadCameras(){
+      try {
+        const res = await fetch('/camera/probe');
+        const data = await res.json();
+        const sel = document.getElementById('camIndex');
+        sel.innerHTML = '';
+        const cur = new URLSearchParams(location.search).get('index') || '';
+        (data.indices || []).forEach(i => {
+          const opt = document.createElement('option');
+          opt.value = i; opt.textContent = `Camera ${i}`;
+          if (String(i) === String(cur)) opt.selected = true;
+          sel.appendChild(opt);
+        });
+      } catch {}
+    }
+    function reloadStream(){
+      const i = document.getElementById('camIndex').value;
+      const img = document.getElementById('camImg');
+      const ts = Date.now();
+      img.src = '/camera/stream?index=' + encodeURIComponent(i) + '&ts=' + ts;
+    }
+    window.addEventListener('load', loadCameras);
+    // prevent double submit
+    window.addEventListener('load', () => {
+      document.querySelectorAll('form').forEach(f => {
+        f.addEventListener('submit', () => {
+          const b = f.querySelector('button, input[type=submit]');
+          if (b) { b.disabled = true; setTimeout(()=> b.disabled=false, 1500); }
+        });
+      });
+    });
+  </script>
+</head>
+<body>
+  <div class="container py-4">
+    <div class="app-card mb-3 d-flex justify-content-between align-items-center">
+      <div>
+        <div class="d-flex align-items-center gap-2">
+          <span class="fs-4">🛠️</span>
+          <h1 class="h4 app-title mb-0">CNC Light Scan</h1>
+        </div>
+        <div class="nav-steps mt-2">
+          <a href="/">Home</a>
+          <a href="/zero">Zero/Jog</a>
+        </div>
+      </div>
+      <div class="text-end">
+        <div>
+          <span class="me-1">KR</span> <a class="link-secondary" href="/lang/ko">Korean</a> |
+          <span class="me-1">EN</span> <strong>English</strong> |
+          <span class="me-1">JA</span> <a class="link-secondary" href="/lang/ja">日本語</a>
+        </div>
+        <div class="small text-muted mt-1">Port {{ cfg.ports.GRBL_PORT }} · XY {{ cfg.motion.feed_xy }} / Z {{ cfg.motion.feed_z }}</div>
+      </div>
+    </div>
+
+    {% with messages = get_flashed_messages() %}
+      {% if messages %}
+        <div class="alert alert-warning app-card">{{ messages[-1] }}</div>
+      {% endif %}
+    {% endwith %}
+
+    <div class="row g-3">
+      <div class="col-12 col-lg-6">
+        <div class="app-card h-100">
+          <h2 class="h5 mb-3">Camera</h2>
+          <div class="d-flex gap-2 align-items-center mb-2">
+            <label class="form-label mb-0">Camera</label>
+            <select id="camIndex" class="form-select" style="max-width:160px;"></select>
+            <button type="button" class="btn btn-brand" onclick="reloadStream()">Refresh</button>
+          </div>
+          <img id="camImg" class="preview" alt="camera" />
+          <div class="small muted mt-2">ROI/averaging is handled on server.</div>
+        </div>
+      </div>
+
+      <div class="col-12 col-lg-6">
+        <div class="app-card h-100">
+          <h2 class="h5 mb-3">Manual Move</h2>
+          <div class="small muted mb-2">
+            {% if pos %}
+              Current position (WPos): X {{ '%.3f'|format(pos[0]) }}, Y {{ '%.3f'|format(pos[1]) }}, Z {{ '%.3f'|format(pos[2]) }}
+            {% else %}
+              Could not retrieve current position.
+            {% endif %}
+          </div>
+          <div class="d-flex flex-wrap gap-2 mb-3">
+            <form method="post"><input type="hidden" name="action" value="home" /><input type="submit" class="btn btn-outline-secondary" value="$H (Home)" /></form>
+            <form method="post"><input type="hidden" name="action" value="goto_zero" /><input type="submit" class="btn btn-outline-secondary" value="X0 Y0" /></form>
+            <form method="post"><input type="hidden" name="action" value="safe_z" /><input type="submit" class="btn btn-outline-secondary" value="Z Safe ({{ cfg.motion.z_safe }})" /></form>
+            <form method="post"><input type="hidden" name="action" value="scan_z" /><input type="submit" class="btn btn-outline-secondary" value="Z Scan ({{ cfg.motion.z_scan }})" /></form>
+          </div>
+
+          <h3 class="h6">Jog (X/Y)</h3>
+          <div class="d-flex align-items-center gap-2 mb-2">
+            <span class="small muted">Step (mm)</span>
+            <input type="number" name="step_global" value="1" step="0.1" min="0.01" class="form-control" style="width:100px;" oninput="setStep(this.value)" />
+            <button type="button" class="btn btn-sm btn-outline-secondary" onclick="setStep(0.1)">0.1</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" onclick="setStep(1)">1</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" onclick="setStep(5)">5</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" onclick="setStep(10)">10</button>
+          </div>
+          <div class="d-flex flex-wrap gap-2">
+            <!-- X jog -->
+            <form method="post"><input type="hidden" name="action" value="jog" /><input type="hidden" name="axis" value="X" /><input type="hidden" name="dir" value="-" /><input class="form-control" type="number" name="step" value="1" step="0.1" style="width:100px;" /><input type="submit" class="btn btn-outline-success" value="X-" /></form>
+            <form method="post"><input type="hidden" name="action" value="jog" /><input type="hidden" name="axis" value="X" /><input type="hidden" name="dir" value="+" /><input class="form-control" type="number" name="step" value="1" step="0.1" style="width:100px;" /><input type="submit" class="btn btn-outline-success" value="X+" /></form>
+            <!-- Y jog -->
+            <form method="post"><input type="hidden" name="action" value="jog" /><input type="hidden" name="axis" value="Y" /><input type="hidden" name="dir" value="-" /><input class="form-control" type="number" name="step" value="1" step="0.1" style="width:100px;" /><input type="submit" class="btn btn-outline-success" value="Y-" /></form>
+            <form method="post"><input type="hidden" name="action" value="jog" /><input type="hidden" name="axis" value="Y" /><input type="hidden" name="dir" value="+" /><input class="form-control" type="number" name="step" value="1" step="0.1" style="width:100px;" /><input type="submit" class="btn btn-outline-success" value="Y+" /></form>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="row g-3 mt-1">
+      <div class="col-12 col-lg-6">
+        <div class="app-card h-100">
+          <h2 class="h5 mb-3">Set Work Zero</h2>
+          <div class="d-flex flex-wrap gap-2 mb-3">
+            <form method="post"><input type="hidden" name="action" value="set_zero_xyz" /><input type="submit" class="btn btn-outline-primary" value="Set XYZ=0" /></form>
+            <form method="post"><input type="hidden" name="action" value="set_zero_xy" /><input type="submit" class="btn btn-outline-primary" value="Set XY=0" /></form>
+            <form method="post"><input type="hidden" name="action" value="set_zero_z" /><input type="submit" class="btn btn-outline-primary" value="Set Z=0" /></form>
+          </div>
+          <div class="d-flex flex-wrap gap-2">
+            <form method="post"><input type="hidden" name="action" value="led_on" /><input type="submit" class="btn btn-outline-secondary" value="LED ON (M8)" /></form>
+            <form method="post"><input type="hidden" name="action" value="led_off" /><input type="submit" class="btn btn-outline-secondary" value="LED OFF (M9)" /></form>
+          </div>
+        </div>
+      </div>
+
+      <div class="col-12 col-lg-6">
+        <div class="app-card h-100">
+          <h2 class="h5 mb-3">Calibration (4 corners)</h2>
+          <form method="post" class="row g-2 align-items-center mb-2">
+            <input type="hidden" name="action" value="cal_set_wh" />
+            <div class="col-auto">W(mm)</div>
+            <div class="col-auto"><input type="number" step="0.1" name="width" value="{{ '%.3f'|format(cal.width) if cal and cal.width is not none else '100.0' }}" class="form-control" style="width:120px;"></div>
+            <div class="col-auto">H(mm)</div>
+            <div class="col-auto"><input type="number" step="0.1" name="height" value="{{ '%.3f'|format(cal.height) if cal and cal.height is not none else '80.0' }}" class="form-control" style="width:120px;"></div>
+            <div class="col-auto"><input type="submit" class="btn btn-brand" value="Apply" /></div>
+          </form>
+          <div class="small muted mb-2">Jog to each corner and press Capture.</div>
+
+          <div class="d-flex flex-column gap-2">
+            <form method="post" class="d-flex align-items-center gap-2">
+              <input type="hidden" name="action" value="cal_cap" />
+              <input type="hidden" name="corner" value="lb" />
+              <input type="submit" class="btn btn-outline-success" value="Capture LB (0,0)" />
+              {% if cal and cal.pts.lb %}<span class="small muted">X {{ '%.3f'|format(cal.pts.lb[0]) }}, Y {{ '%.3f'|format(cal.pts.lb[1]) }}</span>{% endif %}
+            </form>
+            <form method="post" class="d-flex align-items-center gap-2">
+              <input type="hidden" name="action" value="cal_cap" />
+              <input type="hidden" name="corner" value="lt" />
+              <input type="submit" class="btn btn-outline-success" value="Capture LT (0,H)" />
+              {% if cal and cal.pts.lt %}<span class="small muted">X {{ '%.3f'|format(cal.pts.lt[0]) }}, Y {{ '%.3f'|format(cal.pts.lt[1]) }}</span>{% endif %}
+            </form>
+            <form method="post" class="d-flex align-items-center gap-2">
+              <input type="hidden" name="action" value="cal_cap" />
+              <input type="hidden" name="corner" value="rt" />
+              <input type="submit" class="btn btn-outline-success" value="Capture RT (W,H)" />
+              {% if cal and cal.pts.rt %}<span class="small muted">X {{ '%.3f'|format(cal.pts.rt[0]) }}, Y {{ '%.3f'|format(cal.pts.rt[1]) }}</span>{% endif %}
+            </form>
+            <form method="post" class="d-flex align-items-center gap-2">
+              <input type="hidden" name="action" value="cal_cap" />
+              <input type="hidden" name="corner" value="rb" />
+              <input type="submit" class="btn btn-outline-success" value="Capture RB (W,0)" />
+              {% if cal and cal.pts.rb %}<span class="small muted">X {{ '%.3f'|format(cal.pts.rb[0]) }}, Y {{ '%.3f'|format(cal.pts.rb[1]) }}</span>{% endif %}
+            </form>
+          </div>
+
+          <div class="d-flex flex-wrap gap-2 mt-3">
+            <form method="post">
+              <input type="hidden" name="action" value="cal_goto" />
+              <select name="corner" class="form-select" style="width:160px;">
+                <option value="lb">Go LB</option>
+                <option value="lt">Go LT</option>
+                <option value="rt">Go RT</option>
+                <option value="rb">Go RB</option>
+              </select>
+              <input type="submit" class="btn btn-outline-secondary mt-1" value="Move" />
+            </form>
+            <form method="post">
+              <input type="hidden" name="action" value="cal_set_zero_lb" />
+              <input type="submit" class="btn btn-outline-secondary" value="Set XY=0 at LB" />
+            </form>
+          </div>
+
+          <div class="d-flex flex-wrap gap-2 mt-3">
+            <form method="post">
+              <input type="hidden" name="action" value="cal_solve" />
+              <input type="hidden" name="width" value="{{ cal.width if cal else '' }}" />
+              <input type="hidden" name="height" value="{{ cal.height if cal else '' }}" />
+              <input type="submit" class="btn btn-brand" value="Solve & Save calib.json" />
+            </form>
+            <form method="post">
+              <input type="hidden" name="action" value="cal_reset" />
+              <input type="hidden" name="width" value="{{ cal.width if cal else '' }}" />
+              <input type="hidden" name="height" value="{{ cal.height if cal else '' }}" />
+              <input type="submit" class="btn btn-outline-danger" value="Reset" />
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <footer class="text-center text-muted small py-4">AI Hub for CNC Light Scan</footer>
+  </div>
+
+</body>
+</html>

@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>CNC Light Scan · 제로/조그</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <style>
+    :root{ --brand:#16a34a; --brand-700:#15803d; }
+    body{ font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, "Noto Sans KR", Helvetica, Arial; background:#f6f7fb; }
+    .app-card{ background:#fff; border:1px solid #eef0f3; border-radius:14px; box-shadow:0 1px 6px rgba(0,0,0,.04); padding:18px 20px; }
+    .app-title{ color:var(--brand-700); font-weight:700; }
+    .nav-steps a{ color:#15803d; text-decoration:none; font-weight:600; margin-right:18px; }
+    .nav-steps a::before{ content:"• "; color:#94a3b8; font-weight:400; }
+    .btn-brand{ background:var(--brand); border-color:var(--brand); color:#fff; }
+    .btn-brand:hover{ background:#128a3f; border-color:#128a3f; }
+    .muted{ color:#6b7280; }
+    img.preview{ max-width:100%; height:auto; border:1px solid #eef0f3; border-radius:12px; }
+
+    /* Jog pad styles */
+    .jog-pad{ display:grid; grid-template-columns: repeat(3, 70px); grid-template-rows: repeat(3, 70px); gap:6px; justify-content:center; margin:16px 0; }
+    .jog-btn{ border:2px solid #e5e7eb; background:#fff; border-radius:12px; font-weight:600; color:#374151; transition: all 0.2s; cursor:pointer; display:flex; align-items:center; justify-content:center; font-size:18px; }
+    .jog-btn:hover{ background:#f3f4f6; border-color:#d1d5db; transform:translateY(-2px); box-shadow:0 4px 12px rgba(0,0,0,.1); }
+    .jog-btn:active{ transform:translateY(0); box-shadow:0 2px 4px rgba(0,0,0,.1); }
+    .jog-btn.center{ background:#f9fafb; cursor:default; font-size:12px; color:#9ca3af; }
+    .jog-btn.center:hover{ background:#f9fafb; transform:none; }
+    .jog-btn.z-axis{ background:#ecfdf5; border-color:#a7f3d0; color:#065f46; }
+    .jog-btn.z-axis:hover{ background:#d1fae5; }
+
+    /* Position display */
+    .pos-display{ background:#f9fafb; border:1px solid #e5e7eb; border-radius:12px; padding:12px; margin-bottom:16px; }
+    .pos-value{ font-size:20px; font-weight:700; color:var(--brand-700); font-family:monospace; }
+
+    /* Step selector */
+    .step-selector{ display:flex; gap:6px; justify-content:center; margin-bottom:12px; flex-wrap:wrap; }
+    .step-btn{ padding:6px 12px; border:2px solid #e5e7eb; background:#fff; border-radius:8px; cursor:pointer; font-weight:500; transition:all 0.2s; font-size:14px; }
+    .step-btn:hover{ background:#f3f4f6; }
+    .step-btn.active{ background:var(--brand); color:#fff; border-color:var(--brand); }
+  </style>
+  <meta http-equiv="Cache-Control" content="no-store" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
+  <script>
+    let currentStep = 1;
+    let cameraEnabled = true;
+
+    // Generic AJAX POST helper
+    async function postAction(action, data = {}) {
+      try {
+        const formData = new FormData();
+        formData.append('action', action);
+        for (const [key, value] of Object.entries(data)) {
+          formData.append(key, value);
+        }
+        const res = await fetch(window.location.href, {
+          method: 'POST',
+          body: formData
+        });
+        if (res.ok) {
+          const text = await res.text();
+          // Update position display if present in response
+          updatePositionFromResponse(text);
+        }
+        return res.ok;
+      } catch (e) {
+        console.error('AJAX error:', e);
+        return false;
+      }
+    }
+
+    // Extract and update position from HTML response
+    function updatePositionFromResponse(html) {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(html, 'text/html');
+      const newPos = doc.querySelector('.pos-display');
+      const currentPos = document.querySelector('.pos-display');
+      if (newPos && currentPos) {
+        currentPos.innerHTML = newPos.innerHTML;
+      }
+    }
+
+    function selectStep(val){
+      currentStep = val;
+      document.querySelectorAll('.step-btn').forEach(btn=> {
+        btn.classList.toggle('active', parseFloat(btn.dataset.step) === val);
+      });
+    }
+
+    // Jog with AJAX
+    async function jogMove(axis, dir){
+      await postAction('jog', { axis, dir, step: currentStep });
+    }
+
+    // Quick actions with AJAX
+    async function quickAction(action) {
+      await postAction(action);
+    }
+
+    // LED control with AJAX
+    async function ledControl(action) {
+      await postAction(action);
+    }
+
+    // Calibration with AJAX
+    async function calSetWH() {
+      const width = document.querySelector('input[name="width"]').value;
+      const height = document.querySelector('input[name="height"]').value;
+      await postAction('cal_set_wh', { width, height });
+    }
+
+    async function calCapture(corner) {
+      const success = await postAction('cal_cap', { corner });
+      if (success) {
+        // Show success feedback without reload
+        const btn = event.target;
+        const originalText = btn.innerHTML;
+        btn.innerHTML = '✓ Captured!';
+        btn.classList.add('btn-success');
+        setTimeout(() => {
+          btn.innerHTML = originalText;
+          btn.classList.remove('btn-success');
+        }, 1500);
+      }
+    }
+
+    async function calGoto() {
+      const corner = document.querySelector('select[name="corner"]').value;
+      await postAction('cal_goto', { corner });
+    }
+
+    async function calSetZeroLB() {
+      await postAction('cal_set_zero_lb');
+    }
+
+    async function calSolve() {
+      const width = document.querySelector('input[name="width"]').value;
+      const height = document.querySelector('input[name="height"]').value;
+      const success = await postAction('cal_solve', { width, height });
+      if (success) {
+        alert('캘리브레이션이 저장되었습니다!');
+      }
+    }
+
+    async function calReset() {
+      const width = document.querySelector('input[name="width"]').value;
+      const height = document.querySelector('input[name="height"]').value;
+      const success = await postAction('cal_reset', { width, height });
+      if (success) {
+        alert('캘리브레이션이 초기화되었습니다!');
+      }
+    }
+
+    // Camera functions
+    async function loadCameras(){
+      try {
+        const res = await fetch('/camera/probe');
+        const data = await res.json();
+        const sel = document.getElementById('camIndex');
+        sel.innerHTML = '';
+        const cur = new URLSearchParams(location.search).get('index') || '';
+        (data.indices || []).forEach(i => {
+          const opt = document.createElement('option');
+          opt.value = i; opt.textContent = `Camera ${i}`;
+          if (String(i) === String(cur)) opt.selected = true;
+          sel.appendChild(opt);
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function reloadStream(){
+      if (!cameraEnabled) return;
+      const i = document.getElementById('camIndex').value;
+      const img = document.getElementById('camImg');
+      img.src = '/camera/stream?index=' + encodeURIComponent(i);
+    }
+
+    function toggleCamera() {
+      cameraEnabled = !cameraEnabled;
+      const img = document.getElementById('camImg');
+      const btn = document.getElementById('camToggleBtn');
+
+      if (cameraEnabled) {
+        reloadStream();
+        btn.textContent = '📷 OFF';
+        btn.classList.remove('btn-outline-success');
+        btn.classList.add('btn-outline-danger');
+        img.style.display = 'block';
+      } else {
+        img.src = '';
+        btn.textContent = '📷 ON';
+        btn.classList.remove('btn-outline-danger');
+        btn.classList.add('btn-outline-success');
+        img.style.display = 'none';
+      }
+    }
+
+    // Form submission handler for calibration (still need page reload for these)
+    function setupForms() {
+      document.querySelectorAll('form').forEach(f => {
+        f.addEventListener('submit', (e) => {
+          const b = f.querySelector('button, input[type=submit]');
+          if (b) {
+            b.disabled = true;
+            setTimeout(() => b.disabled = false, 1500);
+          }
+        });
+      });
+    }
+
+    window.addEventListener('load', () => {
+      loadCameras().then(() => {
+        reloadStream();
+      });
+      selectStep(1);
+      setupForms();
+    });
+  </script>
+</head>
+<body>
+  <div class="container-fluid py-4" style="max-width:1400px;">
+    <div class="app-card mb-3 d-flex justify-content-between align-items-center">
+      <div>
+        <div class="d-flex align-items-center gap-2">
+          <span class="fs-4">☢️</span>
+          <h1 class="h4 app-title mb-0">CNC Light Scan · 제어판</h1>
+        </div>
+        <div class="nav-steps mt-2">
+          <a href="/">메인</a>
+          <a href="/zero">제로/조그</a>
+        </div>
+      </div>
+      <div class="text-end small text-muted">
+        포트 {{ cfg.ports.GRBL_PORT }} · XY {{ cfg.motion.feed_xy }} / Z {{ cfg.motion.feed_z }}
+      </div>
+    </div>
+
+    {% with messages = get_flashed_messages() %}
+      {% if messages %}
+        <div class="alert alert-warning app-card">{{ messages[-1] }}</div>
+      {% endif %}
+    {% endwith %}
+
+    <div class="row g-3">
+      <!-- Left Column: Jog Control -->
+      <div class="col-12 col-lg-5">
+        <div class="app-card h-100">
+          <h2 class="h5 mb-3">🎮 조그 제어</h2>
+
+          <!-- Position Display -->
+          <div class="pos-display text-center">
+            <div class="small muted mb-2">현재 위치 (Work Position)</div>
+            {% if pos %}
+              <div class="d-flex justify-content-center gap-3">
+                <div><span class="small muted">X</span> <span class="pos-value">{{ '%.3f'|format(pos[0]) }}</span></div>
+                <div><span class="small muted">Y</span> <span class="pos-value">{{ '%.3f'|format(pos[1]) }}</span></div>
+                <div><span class="small muted">Z</span> <span class="pos-value">{{ '%.3f'|format(pos[2]) }}</span></div>
+              </div>
+            {% else %}
+              <div class="text-danger small">위치 정보를 불러올 수 없습니다</div>
+            {% endif %}
+          </div>
+
+          <!-- Step Selector -->
+          <div class="text-center mb-3">
+            <div class="small muted mb-2">이동 스텝 (mm)</div>
+            <div class="step-selector">
+              <button type="button" class="step-btn" data-step="0.1" onclick="selectStep(0.1)">0.1</button>
+              <button type="button" class="step-btn active" data-step="1" onclick="selectStep(1)">1</button>
+              <button type="button" class="step-btn" data-step="5" onclick="selectStep(5)">5</button>
+              <button type="button" class="step-btn" data-step="10" onclick="selectStep(10)">10</button>
+              <input type="number" class="form-control" style="width:80px;" value="1" step="0.1" min="0.01"
+                     oninput="selectStep(parseFloat(this.value))" placeholder="기타">
+            </div>
+          </div>
+
+          <!-- XY Jog Pad -->
+          <div class="text-center mb-3">
+            <h3 class="h6 mb-2">XY 제어</h3>
+            <div class="jog-pad">
+              <div></div>
+              <button type="button" class="jog-btn" onclick="jogMove('Y', '+')">▲<br><small style="font-size:10px;">Y+</small></button>
+              <div></div>
+              <button type="button" class="jog-btn" onclick="jogMove('X', '-')">◀<br><small style="font-size:10px;">X-</small></button>
+              <div class="jog-btn center">XY</div>
+              <button type="button" class="jog-btn" onclick="jogMove('X', '+')">▶<br><small style="font-size:10px;">X+</small></button>
+              <div></div>
+              <button type="button" class="jog-btn" onclick="jogMove('Y', '-')">▼<br><small style="font-size:10px;">Y-</small></button>
+              <div></div>
+            </div>
+          </div>
+
+          <!-- Z Jog -->
+          <div class="text-center mb-3">
+            <h3 class="h6 mb-2">Z 제어</h3>
+            <div class="d-flex gap-2 justify-content-center">
+              <button type="button" class="jog-btn z-axis" style="width:90px; height:50px;" onclick="jogMove('Z', '+')">▲<br><small style="font-size:10px;">Z+</small></button>
+              <button type="button" class="jog-btn z-axis" style="width:90px; height:50px;" onclick="jogMove('Z', '-')">▼<br><small style="font-size:10px;">Z-</small></button>
+            </div>
+          </div>
+
+          <!-- Quick Actions -->
+          <div class="text-center mb-3">
+            <h3 class="h6 mb-2">빠른 이동</h3>
+            <div class="d-flex flex-wrap gap-2 justify-content-center">
+              <button type="button" class="btn btn-sm btn-outline-secondary" onclick="quickAction('home')">🏠 홈</button>
+              <button type="button" class="btn btn-sm btn-outline-secondary" onclick="quickAction('goto_zero')">📍 원점</button>
+              <button type="button" class="btn btn-sm btn-outline-secondary" onclick="quickAction('safe_z')">⬆️ 안전Z</button>
+              <button type="button" class="btn btn-sm btn-outline-secondary" onclick="quickAction('scan_z')">⬇️ 스캔Z</button>
+            </div>
+          </div>
+
+          <!-- LED Control & Connection -->
+          <hr class="my-3">
+          <div class="text-center">
+            <h3 class="h6 mb-2">LED 제어 / 연결</h3>
+            <div class="d-flex flex-wrap gap-2 justify-content-center">
+              <button type="button" class="btn btn-sm btn-outline-success" onclick="ledControl('led_on')">💡 ON</button>
+              <button type="button" class="btn btn-sm btn-outline-secondary" onclick="ledControl('led_off')">🌑 OFF</button>
+              <button type="button" class="btn btn-sm btn-outline-danger" onclick="ledControl('disconnect')">🔌 연결해제</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Column: Camera & Calibration -->
+      <div class="col-12 col-lg-7">
+        <!-- Camera Preview -->
+        <div class="app-card mb-3">
+          <h2 class="h5 mb-3">📷 카메라 프리뷰</h2>
+          <div class="d-flex gap-2 align-items-center mb-3">
+            <label class="form-label mb-0">카메라</label>
+            <select id="camIndex" class="form-select" style="max-width:160px;"></select>
+            <button type="button" class="btn btn-brand btn-sm" onclick="reloadStream()">🔄 새로고침</button>
+            <button type="button" id="camToggleBtn" class="btn btn-outline-danger btn-sm" onclick="toggleCamera()">📷 OFF</button>
+          </div>
+          <div class="text-center">
+            <img id="camImg" class="preview" alt="camera" style="max-height:400px; width:100%; object-fit:contain;" />
+          </div>
+          <div class="small muted mt-2 text-center">ROI와 평균 밝기는 서버에서 자동 처리됩니다</div>
+        </div>
+
+        <!-- Calibration Settings (No Tabs) -->
+        <div class="app-card">
+          <h2 class="h5 mb-3">📐 캘리브레이션</h2>
+
+          <h3 class="h6 mb-3">4점 코너 캘리브레이션</h3>
+          <p class="small muted mb-3">CAD 모델의 4개 모서리를 순서대로 찾아 캡처하면, 실물 좌표계와 CAD 좌표계를 정합합니다.</p>
+
+          <!-- Width/Height Input -->
+          <div class="row g-2 align-items-center mb-3">
+            <div class="col-auto">
+              <label class="form-label mb-0 small">폭(W)</label>
+              <input type="number" step="0.1" name="width" value="{{ '%.3f'|format(cal.width) if cal and cal.width is not none else '100.0' }}" class="form-control form-control-sm" style="width:90px;">
+            </div>
+            <div class="col-auto">
+              <label class="form-label mb-0 small">높이(H)</label>
+              <input type="number" step="0.1" name="height" value="{{ '%.3f'|format(cal.height) if cal and cal.height is not none else '80.0' }}" class="form-control form-control-sm" style="width:90px;">
+            </div>
+            <div class="col-auto">
+              <button type="button" class="btn btn-brand btn-sm" onclick="calSetWH()">적용</button>
+            </div>
+          </div>
+
+          <!-- Corner Capture -->
+          <div class="row g-2 mb-3">
+            <div class="col-6">
+              <div class="card card-body p-2">
+                <h6 class="card-title mb-1" style="font-size:14px;">좌하단 (LB)</h6>
+                <p class="small text-muted mb-1" style="font-size:11px;">좌표: (0, 0)</p>
+                {% if cal and cal.pts.lb %}
+                  <div class="small text-success mb-1" style="font-size:11px;">✓ X {{ '%.2f'|format(cal.pts.lb[0]) }}, Y {{ '%.2f'|format(cal.pts.lb[1]) }}</div>
+                {% endif %}
+                <button type="button" class="btn btn-outline-success btn-sm" onclick="calCapture('lb')">📍 Capture</button>
+              </div>
+            </div>
+            <div class="col-6">
+              <div class="card card-body p-2">
+                <h6 class="card-title mb-1" style="font-size:14px;">우하단 (RB)</h6>
+                <p class="small text-muted mb-1" style="font-size:11px;">좌표: (W, 0)</p>
+                {% if cal and cal.pts.rb %}
+                  <div class="small text-success mb-1" style="font-size:11px;">✓ X {{ '%.2f'|format(cal.pts.rb[0]) }}, Y {{ '%.2f'|format(cal.pts.rb[1]) }}</div>
+                {% endif %}
+                <button type="button" class="btn btn-outline-success btn-sm" onclick="calCapture('rb')">📍 Capture</button>
+              </div>
+            </div>
+            <div class="col-6">
+              <div class="card card-body p-2">
+                <h6 class="card-title mb-1" style="font-size:14px;">좌상단 (LT)</h6>
+                <p class="small text-muted mb-1" style="font-size:11px;">좌표: (0, H)</p>
+                {% if cal and cal.pts.lt %}
+                  <div class="small text-success mb-1" style="font-size:11px;">✓ X {{ '%.2f'|format(cal.pts.lt[0]) }}, Y {{ '%.2f'|format(cal.pts.lt[1]) }}</div>
+                {% endif %}
+                <button type="button" class="btn btn-outline-success btn-sm" onclick="calCapture('lt')">📍 Capture</button>
+              </div>
+            </div>
+            <div class="col-6">
+              <div class="card card-body p-2">
+                <h6 class="card-title mb-1" style="font-size:14px;">우상단 (RT)</h6>
+                <p class="small text-muted mb-1" style="font-size:11px;">좌표: (W, H)</p>
+                {% if cal and cal.pts.rt %}
+                  <div class="small text-success mb-1" style="font-size:11px;">✓ X {{ '%.2f'|format(cal.pts.rt[0]) }}, Y {{ '%.2f'|format(cal.pts.rt[1]) }}</div>
+                {% endif %}
+                <button type="button" class="btn btn-outline-success btn-sm" onclick="calCapture('rt')">📍 Capture</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Calibration Actions -->
+          <div class="row g-2 mb-3">
+            <div class="col-6">
+              <div>
+                <select name="corner" class="form-select form-select-sm mb-1">
+                  <option value="lb">Go LB</option>
+                  <option value="lt">Go LT</option>
+                  <option value="rt">Go RT</option>
+                  <option value="rb">Go RB</option>
+                </select>
+                <button type="button" class="btn btn-outline-secondary btn-sm w-100" onclick="calGoto()">🎯 코너로 이동</button>
+              </div>
+            </div>
+            <div class="col-6">
+              <button type="button" class="btn btn-outline-secondary btn-sm w-100" style="height:62px;" onclick="calSetZeroLB()">📍 LB에서<br>XY=0 설정</button>
+            </div>
+          </div>
+
+          <div class="d-flex gap-2">
+            <button type="button" class="btn btn-brand btn-sm flex-fill" onclick="calSolve()">💾 Solve & Save</button>
+            <button type="button" class="btn btn-outline-danger btn-sm" onclick="calReset()">🔄 Reset</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <footer class="text-center text-muted small py-4">AI Hub for CNC Light Scan</footer>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>

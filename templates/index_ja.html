@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>CNC Light Scan · メイン</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <style>
+    :root{ --brand:#16a34a; --brand-600:#16a34a; --brand-700:#15803d; }
+    body{ font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, "Noto Sans JP", Helvetica, Arial; background:#f6f7fb; }
+    .app-card{ background:#fff; border:1px solid #eef0f3; border-radius:14px; box-shadow:0 1px 6px rgba(0,0,0,.04); padding:18px 20px; }
+    .app-title{ color:var(--brand-700); font-weight:700; }
+    .nav-steps a{ color:#15803d; text-decoration:none; font-weight:600; margin-right:18px; }
+    .nav-steps a::before{ content:"·"; color:#94a3b8; font-weight:400; }
+    .badge-soft{ background:#ecfdf5; color:#065f46; border:1px solid #a7f3d0; }
+    .btn-brand{ background:var(--brand); border-color:var(--brand); }
+    .btn-brand:hover{ background:#128a3f; border-color:#128a3f; }
+    .muted{ color:#6b7280; }
+    #viewer3d{ width:100%; height:420px; border:1px solid #eef0f3; border-radius:12px; }
+    .progress.small{ height: 10px; }
+  </style>
+  <script>
+    function bust(u){ const s = u.indexOf('?')>=0?'&':'?'; return u + s + 'ts=' + Date.now(); }
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.146.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.146.0/examples/js/controls/OrbitControls.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.146.0/examples/js/loaders/GLTFLoader.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.146.0/examples/js/loaders/OBJLoader.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.146.0/examples/js/loaders/STLLoader.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.146.0/examples/js/loaders/DRACOLoader.js"></script>
+</head>
+<body>
+  <div class="container py-4">
+    <div class="app-card mb-3 d-flex justify-content-between align-items-center">
+      <div>
+        <div class="d-flex align-items-center gap-2">
+          <span class="fs-4">🛠️</span>
+          <h1 class="h4 app-title mb-0">CNC Light Scan</h1>
+        </div>
+        <div class="nav-steps mt-2">
+          <a href="#upload">1. CAD アップロード</a>
+          <a href="#scan">2. スキャン</a>
+          <a href="#result">3. 結果</a>
+          <a href="/zero">原点/ジョグ</a>
+        </div>
+      </div>
+      <div class="text-end">
+        <div>
+          <span class="me-1">KR</span> <a class="link-secondary" href="/lang/ko">한국어</a> |
+          <span class="me-1">EN</span> <a class="link-secondary" href="/lang/en">English</a> |
+          <span class="me-1">JA</span> <strong>日本語</strong>
+        </div>
+        <div class="small text-muted mt-1">GRBL: {{ status.grbl_port }} · {{ 'connected' if status.grbl_connected else 'disconnected' }}</div>
+      </div>
+    </div>
+
+    {% with messages = get_flashed_messages() %}
+      {% if messages %}
+        <div class="alert alert-warning app-card">{{ messages[-1] }}</div>
+      {% endif %}
+    {% endwith %}
+
+    <div id="upload" class="app-card mb-3">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <h2 class="h5 mb-0">1) CAD アップロード</h2>
+        <span class="badge badge-soft rounded-pill px-3 py-2">{{ status.cad or 'ファイルなし' }}</span>
+      </div>
+      <form action="/upload2" method="post" enctype="multipart/form-data" class="d-flex gap-2 flex-wrap">
+        <input type="file" name="cad" accept=".glb,.gltf,.stl,.obj" required class="form-control" style="max-width:360px;" />
+        <button class="btn btn-brand text-white">アップロード</button>
+        <a href="/zero" class="btn btn-outline-success">原点/ジョグ ページ</a>
+      </form>
+      <div class="muted mt-2">GLB/GLTF/STL/OBJ に対応。</div>
+    </div>
+
+    <div id="scan" class="app-card mb-3">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <h2 class="h5 mb-0">2) スキャン実行</h2>
+        <span id="scanStateBadge" class="badge text-bg-secondary">待機中</span>
+      </div>
+      <form action="/scan" method="post" class="row g-2 align-items-center">
+        <div class="col-auto">
+          <label class="form-label mb-0 me-1">センサー</label>
+          <select class="form-select" name="sensor">
+            <option value="arduino">Arduino (LDR/BH1750)</option>
+            <option value="camera">USB カメラ</option>
+            <option value="none">なし</option>
+          </select>
+        </div>
+        <div class="col-auto form-check">
+          <input class="form-check-input" type="checkbox" name="simulate" value="1" id="simCheck">
+          <label class="form-check-label" for="simCheck">センサーをシミュレート</label>
+        </div>
+        <div class="col-auto">
+          <button class="btn btn-brand text-white">スキャン開始</button>
+        </div>
+      </form>
+      <div class="mt-3">
+        <div class="progress small">
+          <div id="scanProgress" class="progress-bar bg-success" role="progressbar" style="width:0%"></div>
+        </div>
+        <div class="small muted mt-1" id="scanMsg"></div>
+      </div>
+    </div>
+
+    <div id="result" class="app-card mb-3">
+      <h2 class="h5">3) 結果ビューア</h2>
+      {% if status.cad %}
+        <div class="row g-3">
+          <div class="col-12 col-lg-8">
+            <div id="viewer3d"></div>
+            <div id="viewerMsg" class="small muted mt-2"></div>
+          </div>
+          <div class="col-12 col-lg-4">
+            <div class="card border-0">
+              <div class="card-body p-0">
+                <div class="mb-2">オーバーレイ高さ (mm)</div>
+                <input id="overlayMm" type="number" step="0.5" value="9.5" class="form-control mb-3" />
+                <div class="mb-2">CAD 高さ (mm)</div>
+                <input id="cadHeightMm" type="number" step="0.1" value="4.5" class="form-control mb-3" />
+                <div class="mt-3">
+                  {% if status.csv %}
+                    <a class="btn btn-outline-secondary w-100" href="/download/{{ status.csv }}">CSV をダウンロード</a>
+                  {% else %}
+                    <div class="small muted">まだ結果がありません。スキャンを実行してください。</div>
+                  {% endif %}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      {% else %}
+        <div class="muted">CAD ファイルをアップロードすると 3D ビューアが有効になります。</div>
+      {% endif %}
+    </div>
+
+    <footer class="text-center text-muted small py-4">AI Hub for CNC Light Scan</footer>
+  </div>
+
+  <script>
+    async function pollScan(){
+      try{
+        const r = await fetch(bust('/scan/state'));
+        if(!r.ok) return;
+        const s = await r.json();
+        const total = Number(s.total||0); const cnt = Number(s.count||0);
+        const pct = total>0 ? Math.min(100, Math.round((cnt/total)*100)) : 0;
+        const bar = document.getElementById('scanProgress');
+        const badge = document.getElementById('scanStateBadge');
+        const msg = document.getElementById('scanMsg');
+        if(bar) bar.style.width = pct + '%';
+        if(badge) badge.textContent = s.running ? (`実行中 ${pct}%`) : (s.msg || '待機中');
+        if(msg) msg.textContent = s.msg || '';
+        if(!s.running && pct>0 && pct<100){ setTimeout(pollScan, 1500); }
+        else { setTimeout(pollScan, 1000); }
+      }catch(e){ setTimeout(pollScan, 2000); }
+    }
+    window.addEventListener('load', pollScan);
+  </script>
+
+  {% if status.cad %}
+  <script>
+    (function(){
+      const wrap = document.getElementById('viewer3d');
+      if(!wrap) return;
+      const setMsg = (t)=>{ const el=document.getElementById('viewerMsg'); if(el) el.textContent=t||''; };
+      try{
+        const renderer = new THREE.WebGLRenderer({antialias:true});
+        renderer.setSize(wrap.clientWidth, wrap.clientHeight);
+        renderer.setPixelRatio(devicePixelRatio);
+        renderer.setClearColor(0xffffff, 1);
+        wrap.appendChild(renderer.domElement);
+        const scene = new THREE.Scene();
+        scene.add(new THREE.AmbientLight(0xffffff, 1.0));
+        const camera = new THREE.PerspectiveCamera(50, wrap.clientWidth/wrap.clientHeight, 0.01, 1000);
+        const controls = new THREE.OrbitControls(camera, renderer.domElement);
+        const dir = new THREE.DirectionalLight(0xffffff, 0.9); dir.position.set(1,1,1); scene.add(dir);
+        camera.position.set(0.6, 0.6, 0.6);
+        controls.target.set(0,0,0); controls.update();
+        let overlayGroup = null;
+        let modelRoot = null;
+        let modelSize = null;
+        let modelScale = 1.0;
+        const cadName = {{ status.cad|tojson }};
+        const cadUrl = '/uploads/' + encodeURIComponent(cadName);
+        const draco = new THREE.DRACOLoader();
+        draco.setDecoderPath('https://www.gstatic.com/draco/v1/');
+        function fitAndRender(obj){
+            modelRoot = obj; scene.add(obj);
+            const box = new THREE.Box3().setFromObject(obj);
+            const size = new THREE.Vector3(); box.getSize(size); modelSize = size;
+            const maxS = Math.max(size.x, size.y, size.z) || 1; modelScale = 1.0 / maxS; obj.scale.setScalar(modelScale);
+            const box2 = new THREE.Box3().setFromObject(obj); const center = new THREE.Vector3(); box2.getCenter(center); obj.position.sub(center);
+            scene.add(new THREE.AxesHelper(0.5));
+        }
+        const ext = String(cadName||'').split('.').pop().toLowerCase();
+        if(ext==='glb' || ext==='gltf'){
+          const loader = new THREE.GLTFLoader(); loader.setDRACOLoader(draco);
+          loader.load(cadUrl, (g)=>{ const root = g.scene || (g.scenes && g.scenes[0]); if(root){ fitAndRender(root); } }, undefined, (e)=> setMsg('GLB 読込エラー: '+e));
+        }else if(ext==='stl'){
+          const loader = new THREE.STLLoader(); loader.load(cadUrl, (geom)=>{ const mat = new THREE.MeshStandardMaterial({color:0x6699cc, metalness:0.1, roughness:0.8}); const mesh = new THREE.Mesh(geom, mat); fitAndRender(mesh); }, undefined, (e)=> setMsg('STL 読込エラー: '+e));
+        }else if(ext==='obj'){
+          const loader = new THREE.OBJLoader(); loader.load(cadUrl, (obj)=>{ fitAndRender(obj); }, undefined, (e)=> setMsg('OBJ 読込エラー: '+e));
+        }else{
+          setMsg('未対応のCAD形式: '+ext);
+        }
+        function animate(){ requestAnimationFrame(animate); renderer.render(scene, camera); }
+        animate();
+        window.updateOverlay = function(){
+          try{
+            if(!modelRoot || !modelSize){ return; }
+            if(!overlayGroup){ overlayGroup = new THREE.Group(); scene.add(overlayGroup); }
+            if(overlayGroup.clear){ overlayGroup.clear(); } else { while(overlayGroup.children.length){ overlayGroup.remove(overlayGroup.children[0]); } }
+
+            const overlayMmEl = document.getElementById('overlayMm');
+            const cadHeightMmEl = document.getElementById('cadHeightMm');
+            const overlayMm = parseFloat(overlayMmEl?.value || '9.5');
+            const cadHeightMm = parseFloat(cadHeightMmEl?.value || '4.5');
+            const visibleCadHeight = modelSize.y * modelScale;
+            const overlayY = (isFinite(overlayMm) && isFinite(cadHeightMm) && cadHeightMm>0)
+              ? (overlayMm / cadHeightMm) * visibleCadHeight : 0;
+            const originY = visibleCadHeight/2 + 1.0;
+
+            Promise.all([
+              fetch(bust('/download/scan_meta.json')).then(r=>r.ok?r.json():null).catch(()=>null),
+              fetch(bust('/download/scan_result.csv')).then(r=>r.ok?r.text():null).catch(()=>null)
+            ]).then(([meta, csv])=>{
+              if(!csv){ setMsg('CSV がありません'); return; }
+              const lines = csv.trim().split(/\r?\n/);
+              if(lines.length < 2){ setMsg('CSV 形式が不正'); return; }
+              const rows = lines.slice(1).map(l=>{ const p = l.split(','); return {x:parseFloat(p[0]), y:parseFloat(p[1]), v:parseFloat(p[2]||'NaN')}; }).filter(r=>Number.isFinite(r.x) && Number.isFinite(r.y));
+
+              let bx=0, by=0, Wp=0, Hp=0;
+              if(meta && meta.physical){
+                bx = Array.isArray(meta.physical.base) ? Number(meta.physical.base[0]||0) : 0;
+                by = Array.isArray(meta.physical.base) ? Number(meta.physical.base[1]||0) : 0;
+                Wp = Number(meta.physical.width || 0);
+                Hp = Number(meta.physical.height || 0);
+              }
+              if(!(Wp>0 && Hp>0) && meta && meta.cad && Array.isArray(meta.cad.extent)){
+                const e = meta.cad.extent; bx = Number(e[0]); by = Number(e[2]); Wp = Number(e[1]-e[0]); Hp = Number(e[3]-e[2]);
+              }
+              if(!(Wp>0 && Hp>0)){
+                const xs = rows.map(r=>r.x), ys = rows.map(r=>r.y);
+                const xmin = Math.min(...xs), xmax = Math.max(...xs), ymin = Math.min(...ys), ymax = Math.max(...ys);
+                bx = xmin; by = ymin; Wp = (xmax - xmin) || 1; Hp = (ymax - ymin) || 1;
+              }
+
+              const nx = new Set(rows.map(r=>r.x)).size || 1;
+              const ny = new Set(rows.map(r=>r.y)).size || 1;
+              const cellX = (modelSize.x) / Math.max(1, nx);
+              const cellZ = (modelSize.z) / Math.max(1, ny);
+              const radiusWorld = 0.18 * Math.min(cellX, cellZ);
+              const radius = radiusWorld * modelScale;
+              const geom = new THREE.SphereGeometry(radius, 16, 12);
+
+              let smin=Infinity, smax=-Infinity; rows.forEach(s=>{ if(Number.isFinite(s.v)){ smin=Math.min(smin,s.v); smax=Math.max(smax,s.v); }});
+              let flat=false; if(!isFinite(smin)||!isFinite(smax)||smin===smax){ flat=true; smin=0; smax=1; }
+
+              let created=0, hitCnt=0; const raycaster = new THREE.Raycaster(); raycaster.params.Mesh = { side: THREE.DoubleSide };
+              rows.forEach(s=>{
+                const u = (s.x - bx) / Wp; const v = (s.y - by) / Hp; const uC=Math.max(0,Math.min(1,u)); const vC=Math.max(0,Math.min(1,v));
+                const xCad = (-modelSize.x/2) + uC * (modelSize.x); const zCad = (-modelSize.z/2) + (1 - vC) * (modelSize.z);
+                const xL = xCad * modelScale; const zL = zCad * modelScale;
+                raycaster.set(new THREE.Vector3(xL, originY, zL), new THREE.Vector3(0, -1, 0));
+                const flatY = visibleCadHeight / 2; const hitY = flatY;
+                const t = flat ? 0.0 : (Number.isFinite(s.v) ? Math.max(0,Math.min(1,(s.v - smin)/Math.max(1e-9,(smax - smin)))) : 0.0);
+                const col = new THREE.Color(0x0000ff).lerp(new THREE.Color(0xff0000), t); const mat = new THREE.MeshStandardMaterial({color: col, metalness:0.0, roughness:0.9});
+                const m = new THREE.Mesh(geom, mat); const eps = radius * 0.75; m.position.set(xL, hitY + overlayY + eps, zL); overlayGroup.add(m); created++;
+              });
+
+              if(created===0){ setMsg('オーバーレイ: 0（CSV 空または座標不正）'); }
+              else if(hitCnt===0){ setMsg('オーバーレイ: '+created+' 点（メッシュヒットなし）'); }
+              else{ setMsg('オーバーレイ: '+created+' 点, ヒット '+hitCnt); }
+            });
+          } catch(e){ setMsg('オーバーレイ エラー: '+ e.message); }
+        };
+
+        // 入力変更時に自動でオーバーレイ更新
+        ["overlayMm","cadHeightMm"].forEach(id=>{
+          const el = document.getElementById(id);
+          if(el){
+            ["input","change"].forEach(ev=>{
+              el.addEventListener(ev, ()=>{ try{ window.updateOverlay && window.updateOverlay(); }catch{} });
+            });
+          }
+        });
+      }catch(e){ setMsg('ビューア初期化エラー: '+ e.message); }
+      setTimeout(()=>{ try{ if(window.updateOverlay){ window.updateOverlay(); } }catch{} }, 300);
+    })();
+  </script>
+  {% endif %}
+
+</body>
+</html>

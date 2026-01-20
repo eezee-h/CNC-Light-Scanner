@@ -1,0 +1,8 @@
+pyserial
+numpy
+pandas
+matplotlib
+opencv-python
+trimesh
+
+Flask
